@@ -91,10 +91,6 @@ on:
 
 jobs:
   unbuild:
-    # One unbuild per branch at a time, so two quick pushes cannot race to push diff/.
-    concurrency:
-      group: unbuild-${{ github.head_ref || github.ref_name }}
-      cancel-in-progress: false
     permissions:
       contents: write
     uses: qlik-oss/qlik-cloud-monitoring-app-workflows/.github/workflows/unbuild_app.yml@workflows-v1.0.0
@@ -137,7 +133,7 @@ jobs:
   - `QLIK_CLOUD_MONITORING_OAUTH_ID`
 - The caller job needs `contents: write` permission because the workflow commits and pushes the generated `diff/` output.
 - The `unbuild` job only runs when a file under `assets/**` or `diff/**` changed; the workflow's `changes` job checks this automatically, so the caller does not need its own `paths` filter.
-- Set `concurrency` on the caller job, as in the example. A reusable workflow can't reliably set it on its own jobs, and without it two pushes close together can race and the second push of `diff/` is rejected.
+- The workflow runs one unbuild per branch at a time (concurrency group `unbuild-app-<branch>`), so two pushes close together can't race to push `diff/`. A later run waits for the earlier one. Callers don't need their own `concurrency` setting. If a caller already sets one, it must use a different group name.
 
 ## Versioning
 

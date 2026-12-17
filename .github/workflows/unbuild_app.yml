@@ -36,6 +36,10 @@ jobs:
 
   unbuild:
     needs: changes
+    # One unbuild per branch at a time, so two quick pushes cannot race to push diff/.
+    concurrency:
+      group: unbuild-app-${{ github.head_ref || github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
