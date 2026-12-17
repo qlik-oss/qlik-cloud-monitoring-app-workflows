@@ -135,11 +135,15 @@ jobs:
                   out_dir = os.path.join(app_dir, folder)
                   os.makedirs(out_dir, exist_ok=True)
                   seen = set()
+                  seen_ids = set()
                   for item in items:
                       qid = item.get("qInfo", {}).get("qId") if isinstance(item, dict) else None
                       if not qid:
                           fail(f"Item without qInfo.qId in {src}")
                       qid = str(qid)
+                      if qid in seen_ids:
+                          fail(f"Duplicate qInfo.qId {qid!r} in {src}")
+                      seen_ids.add(qid)
                       qid_part = qid if re.fullmatch(r"[A-Za-z0-9._-]+", qid) and qid not in (".", "..") else safe(qid)
                       if not qid_part:
                           fail(f"Cannot derive a filename from qId {qid!r} in {src}")
