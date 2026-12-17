@@ -41,6 +41,7 @@ jobs:
 - The caller job must run in a repository that has a `release.json` file with a `name` property.
 - The reusable workflow skips runs triggered by `dependabot[bot]` and `renovate[bot]`.
 - The `verify` job only runs when a file under `assets/**` or `diff/**` changed; the workflow's `changes` job checks this automatically.
+- The new-qvf warning runs in its own job on every pull request, not gated by `changes`, so it can always update to resolved. It only creates a comment when there is something to warn about.
 - The caller job needs `pull-requests: write` permission to post comments.
 
 ## Workflow: draft_release_on_main
