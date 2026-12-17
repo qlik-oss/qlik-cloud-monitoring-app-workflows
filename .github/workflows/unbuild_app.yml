@@ -32,6 +32,7 @@ jobs:
           filters: |
             assets:
               - 'assets/**'
+              - 'diff/**'
 
   unbuild:
     needs: changes
@@ -93,6 +94,68 @@ jobs:
              git config --global user.name "github-actions[bot]"
              git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           
+      - name: Write master item splitter
+        run: |
+          cat > "$RUNNER_TEMP/split_items.py" <<'PYEOF'
+          import json
+          import os
+          import re
+          import sys
+
+          ITEMS = [
+              ("measures.json", "measures", lambda i: i.get("qMetaDef", {}).get("title")),
+              ("dimensions.json", "dimensions", lambda i: i.get("qMetaDef", {}).get("title")),
+              ("variables.json", "variables", lambda i: i.get("qName")),
+          ]
+
+
+          def fail(msg):
+              print("::error::" + msg)
+              sys.exit(1)
+
+
+          def safe(value, limit=None):
+              out = re.sub(r"[^A-Za-z0-9]+", "_", str(value or "")).strip("_")
+              return out[:limit] if limit else out
+
+
+          def main(app_dir):
+              for list_name, folder, title_of in ITEMS:
+                  src = os.path.join(app_dir, list_name)
+                  if not os.path.isfile(src):
+                      continue
+                  with open(src, encoding="utf-8") as f:
+                      items = json.load(f)
+                  if not isinstance(items, list):
+                      fail(f"{src} is not a JSON array")
+                  out_dir = os.path.join(app_dir, folder)
+                  os.makedirs(out_dir, exist_ok=True)
+                  seen = set()
+                  for item in items:
+                      qid = item.get("qInfo", {}).get("qId") if isinstance(item, dict) else None
+                      if not qid:
+                          fail(f"Item without qInfo.qId in {src}")
+                      qid = str(qid)
+                      qid_part = qid if re.fullmatch(r"[A-Za-z0-9._-]+", qid) and qid not in (".", "..") else safe(qid)
+                      if not qid_part:
+                          fail(f"Cannot derive a filename from qId {qid!r} in {src}")
+                      title = safe(title_of(item), 60)
+                      name = f"{title}-{qid_part}.json" if title else f"{qid_part}.json"
+                      if name in seen:
+                          fail(f"Duplicate filename {name} while splitting {src}")
+                      seen.add(name)
+                      with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+                          f.write(json.dumps(item, indent=2, ensure_ascii=False) + "\n")
+                  os.remove(src)
+                  print(f"Split {len(items)} items from {list_name} into {folder}/")
+
+
+          if __name__ == "__main__":
+              if len(sys.argv) != 2:
+                  fail("usage: split_items.py <app diff dir>")
+              main(sys.argv[1])
+          PYEOF
+
       - name: Unbuild apps
         run: |
             shopt -s nullglob nocaseglob
@@ -115,6 +178,12 @@ jobs:
                         fi
                     fi
                 done
+
+                # Split master items into one file per item (stable, reviewable diffs)
+                python3 "$RUNNER_TEMP/split_items.py" "./diff/$FILENAME"
+
+                # Never commit qlik-cli's build config or the app's data connections
+                rm -f "./diff/$FILENAME/config.yml" "./diff/$FILENAME/connections.yml"
 
                 MEDIA_LIST=$(./qlik raw get "v1/apps/$APP_ID/media/list" --query "show=recursive")
                 IMAGE_LIST=$(echo "$MEDIA_LIST" | jq '[.[] | select(.type == "image") | {name: .name, link: .link}]')
