@@ -14,11 +14,11 @@ uses: qlik-oss/qlik-cloud-monitoring-app-workflows/.github/workflows/comment_che
 - The caller repository should store `.qvf` files in `assets/`.
 - The `unbuild_app` workflow writes generated output to `diff/` and pushes changes back to the checked out branch.
 - Consumer repositories should enable Dependabot updates for `github-actions` so workflow tag bumps are proposed automatically.
-- Both `comment_checklist_pr` and `unbuild_app` run a `changes` job that checks whether any file under `assets/**` changed, and skip their main job when it hasn't. Callers do not need their own `paths` filter for this.
+- Both `comment_checklist_pr` and `unbuild_app` run a `changes` job that checks whether any file under `assets/**` or `diff/**` changed, and skip their main job when nothing did. Callers do not need their own `paths` filter for this. Watching `diff/**` as well means a PR whose net `assets/` change is zero (a file added and removed again) still regenerates `diff/` and updates its comments.
 
 ## Workflow: comment_checklist_pr
 
-Posts a pull request checklist comment using the app name from `release.json`.
+Posts a pull request checklist comment using the app name from `release.json`. It also posts a warning comment when a PR adds a new `.qvf` without modifying, deleting or renaming any existing one, which usually means a file was uploaded under the wrong name. The warning updates to resolved once fixed, and never fails the check.
 
 ### Caller example
 
@@ -40,7 +40,9 @@ jobs:
 - This workflow is intended for pull request events.
 - The caller job must run in a repository that has a `release.json` file with a `name` property.
 - The reusable workflow skips runs triggered by `dependabot[bot]` and `renovate[bot]`.
-- The `verify` job only runs when a file under `assets/**` changed; the workflow's `changes` job checks this automatically.
+- The `verify` job only runs when a file under `assets/**` or `diff/**` changed; the workflow's `changes` job checks this automatically.
+- The new-qvf warning runs in its own job on every pull request, not gated by `changes`, so it can always update to resolved. It only creates a comment when there is something to warn about.
+- The caller job needs `pull-requests: write` permission to post comments.
 
 ## Workflow: draft_release_on_main
 
@@ -76,7 +78,7 @@ jobs:
 
 ## Workflow: unbuild_app
 
-Imports each `.qvf` file from `assets/`, unbuilds it into `diff/`, downloads image assets, and pushes any generated diff changes back to the source branch.
+Imports each `.qvf` file from `assets/`, unbuilds it into `diff/`, downloads image assets, and pushes any generated diff changes back to the source branch. Master measures, dimensions and variables are split into one file per item (`diff/<app>.qvf/measures/<Title>-<qId>.json`, and the same for `dimensions/` and `variables/`), so diffs stay small and stable. `config.yml` (qlik-cli's own build file) and `connections.yml` (data connections) are removed and never committed.
 
 ### Caller example
 
@@ -131,7 +133,8 @@ jobs:
   - `QLIK_CLOUD_MONITORING_TENANT` (must be a full URL including `https://`, e.g. `https://example.us.qlikcloud.com`; a bare hostname makes the app import fail)
   - `QLIK_CLOUD_MONITORING_OAUTH_ID`
 - The caller job needs `contents: write` permission because the workflow commits and pushes the generated `diff/` output.
-- The `unbuild` job only runs when a file under `assets/**` changed; the workflow's `changes` job checks this automatically, so the caller does not need its own `paths` filter.
+- The `unbuild` job only runs when a file under `assets/**` or `diff/**` changed; the workflow's `changes` job checks this automatically, so the caller does not need its own `paths` filter.
+- The workflow runs one unbuild per branch at a time (concurrency group `unbuild-app-<branch>`), so two pushes close together can't race to push `diff/`. A later run waits for the earlier one. Callers don't need their own `concurrency` setting. If a caller already sets one, it must use a different group name.
 
 ## Versioning
 

@@ -24,6 +24,7 @@ jobs:
           filters: |
             assets:
               - 'assets/**'
+              - 'diff/**'
 
   verify:
     needs: changes
@@ -71,3 +72,94 @@ jobs:
             - After merging, draft release doesn't update - this is usually because
               the action failed due to an old draft release with the same name.
               Delete the draft release, and re-run the action.
+
+  # Runs on every PR (not gated by changes) so a warning can always resolve, even when the PR ends with no net assets/ or diff/ change.
+  new-qvf-warning:
+    if: ${{ github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check for new qvf that replaces nothing
+        id: newqvf
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -u
+          if [ -z "${BASE_REF:-}" ]; then
+            echo "No base ref (not a pull request run), skipping"
+            exit 0
+          fi
+          git fetch --no-tags origin "$BASE_REF" >/dev/null 2>&1 || true
+          BASE="origin/$BASE_REF"
+          git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::warning::Could not resolve $BASE, skipping new qvf check"; exit 0; }
+
+          is_qvf() { case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in *.qvf) return 0 ;; *) return 1 ;; esac; }
+
+          BASE_QVFS=()
+          while IFS= read -r P; do
+            if [ -n "$P" ] && is_qvf "$P"; then BASE_QVFS+=("$P"); fi
+          done < <(git -c core.quotepath=off ls-tree --name-only "$BASE" assets/ 2>/dev/null)
+
+          ADDED=()
+          CHANGED_BASE=0
+          while IFS=$'\t' read -r STATUS P1 _; do
+            [ -n "${STATUS:-}" ] || continue
+            case "$STATUS" in
+              A)
+                if is_qvf "$P1"; then ADDED+=("$P1"); fi
+                ;;
+              M|D|R*)
+                for B in "${BASE_QVFS[@]+"${BASE_QVFS[@]}"}"; do
+                  if [ "$B" = "$P1" ]; then CHANGED_BASE=1; fi
+                done
+                ;;
+            esac
+          done < <(git -c core.quotepath=off diff --name-status -M "$BASE...HEAD" -- assets/)
+
+          WARN=false
+          if [ "${#ADDED[@]}" -gt 0 ] && [ "${#BASE_QVFS[@]}" -gt 0 ] && [ "$CHANGED_BASE" -eq 0 ]; then
+            WARN=true
+          fi
+
+          MESSAGE=""
+          if [ "$WARN" = "true" ]; then
+            # shellcheck disable=SC2016
+            NEW_LIST=$(printf '`%s`, ' "${ADDED[@]}"); NEW_LIST=${NEW_LIST%, }
+            # shellcheck disable=SC2016
+            OLD_LIST=$(printf '`%s`, ' "${BASE_QVFS[@]}"); OLD_LIST=${OLD_LIST%, }
+            MESSAGE="## ⚠️ New app file added, but no existing app was replaced
+
+          New file(s): ${NEW_LIST}
+
+          These were added, but none of the existing apps were changed. They will be unbuilt as separate apps in \`diff/\`, next to the existing file(s): ${OLD_LIST}
+
+          If this is an update to an existing app, give the new file the existing file's name (replace it) and delete the extra file. If you really meant to add a new app, you can ignore this."
+          fi
+
+          DELIM="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "ok=true"
+            echo "warn=$WARN"
+            echo "message<<$DELIM"
+            echo "$MESSAGE"
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
+          echo "added=${#ADDED[@]} base=${#BASE_QVFS[@]} changed_base=$CHANGED_BASE warn=$WARN"
+
+      - name: PR comment on new qvf that replaces nothing
+        if: ${{ steps.newqvf.outputs.ok == 'true' }}
+        continue-on-error: true
+        uses: thollander/actions-comment-pull-request@v3
+        with:
+          mode: upsert
+          comment-tag: newQvfWarning
+          create-if-not-exists: ${{ steps.newqvf.outputs.warn == 'true' }}
+          message: "${{ steps.newqvf.outputs.warn == 'true' && steps.newqvf.outputs.message || '✅ Resolved: an existing app file is now being replaced, or the extra file was removed.' }}"
